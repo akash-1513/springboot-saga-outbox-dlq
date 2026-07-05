@@ -5,6 +5,7 @@ import com.example.microservices.order.dtos.CreateOrderRequest;
 import com.example.microservices.order.dtos.OrderResponse;
 import com.example.microservices.order.dtos.UpdateOrderStatusRequest;
 import com.example.microservices.order.enums.OrderStatus;
+import com.example.microservices.order.enums.OutboxStatus;
 import com.example.microservices.order.events.OrderCreatedEvent;
 import com.example.microservices.order.exceptions.CustomerNotFoundException;
 import com.example.microservices.order.exceptions.InvalidOrderException;
@@ -12,8 +13,12 @@ import com.example.microservices.order.exceptions.OrderNotFoundException;
 import com.example.microservices.order.exceptions.OrderStatusException;
 import com.example.microservices.order.models.Customer;
 import com.example.microservices.order.models.Order;
+import com.example.microservices.order.models.OutboxEvent;
 import com.example.microservices.order.repositories.CustomerRepository;
 import com.example.microservices.order.repositories.OrderRepository;
+import com.example.microservices.order.repositories.OutboxEventRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -33,7 +38,8 @@ public class OrderService {
     private final OrderRepository orderRepository;
     private final CustomerRepository customerRepository;
     private final OrderSequenceService orderSequenceService;
-    private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final OutboxEventRepository outboxEventRepository;
+    private final ObjectMapper objectMapper;
 
     @Transactional
     public OrderResponse createOrder(CreateOrderRequest orderRequest) {
@@ -73,7 +79,7 @@ public class OrderService {
         Order savedOrder = orderRepository.save(order);
         log.info("Order created successfully with order number: {}", savedOrder.getOrderNumber());
 
-
+        // event payload
         OrderCreatedEvent orderCreatedEvent = new OrderCreatedEvent();
 
         orderCreatedEvent.setOrderNumber(savedOrder.getOrderNumber());
@@ -83,18 +89,29 @@ public class OrderService {
         orderCreatedEvent.setPrice(savedOrder.getPrice());
         orderCreatedEvent.setQuantity(savedOrder.getQuantity());
 
-        // Send order_created message to NotificationService via Kafka
-        kafkaTemplate.send(KafkaTopics.ORDER_CREATED, savedOrder.getOrderNumber(), orderCreatedEvent)
-                .whenComplete((result, ex) -> {
-                    if (ex != null) {
-                        log.error("Kafka publish failed", ex);
-                    } else {
-                        log.info("Published to partition {} offset {}",
-                                result.getRecordMetadata().partition(),
-                                result.getRecordMetadata().offset());
-                    }
-                });
-        
+
+        OutboxEvent outboxEvent = OutboxEvent.builder()
+                .aggregateType(KafkaTopics.ORDER_CREATED)
+                .aggregateId(savedOrder.getOrderNumber())
+                .eventType("ORDER_CREATED")
+                .payload(toJson(orderCreatedEvent))
+                .status(OutboxStatus.PENDING)
+                .retryCount(0)
+                .build();
+
+        outboxEventRepository.save(outboxEvent);
+//        // Send order_created message to NotificationService via Kafka
+//        kafkaTemplate.send(KafkaTopics.ORDER_CREATED, savedOrder.getOrderNumber(), orderCreatedEvent)
+//                .whenComplete((result, ex) -> {
+//                    if (ex != null) {
+//                        log.error("Kafka publish failed", ex);
+//                    } else {
+//                        log.info("Published to partition {} offset {}",
+//                                result.getRecordMetadata().partition(),
+//                                result.getRecordMetadata().offset());
+//                    }
+//                });
+//
         // Convert to response DTO
         return mapToOrderResponse(savedOrder, customer);
     }
@@ -299,5 +316,13 @@ public class OrderService {
             customer.getName(),
             order.getCreatedDate()
         );
+    }
+
+    private String toJson(Object obj) {
+        try {
+            return objectMapper.writeValueAsString(obj);
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException("Failed to serialize outbox payload", e);
+        }
     }
 }
