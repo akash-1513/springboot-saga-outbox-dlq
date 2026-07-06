@@ -6,7 +6,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
-import org.springframework.util.backoff.FixedBackOff;
+import org.springframework.util.backoff.ExponentialBackOff;
 
 @Configuration
 public class DLQConfiguration {
@@ -21,7 +21,7 @@ public class DLQConfiguration {
 
     @Bean
     public DefaultErrorHandler errorHandler(DeadLetterPublishingRecoverer recoverer) {
-        FixedBackOff backOff = new FixedBackOff(2000L, 3);
+        ExponentialBackOff backOff = new ExponentialBackOff(2000L, 3);
         return new DefaultErrorHandler(recoverer, backOff);
     }
 }
